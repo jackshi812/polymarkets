@@ -1,0 +1,6 @@
+<script>start("/Users/jackshi/Desktop/Polymarkets/data/");</script>
+<script>onHasParentDirectory();</script>
+<script>addRow("Cmind Data","Cmind%20Data",1,192,"192 B",1781281198,"6/12/26, 11:19:58 AM");</script>
+<script>addRow("polymarket_earnings","polymarket_earnings",1,480,"480 B",1781282461,"6/12/26, 11:41:01 AM");</script>
+<script>addRow("test_run","test_run",1,160,"160 B",1780964019,"6/8/26, 7:13:39 PM");</script>
+<script>addRow(".DS_Store",".DS_Store",0,6148,"6.0 kB",1781561607,"6/15/26, 5:13:27 PM");</script>
