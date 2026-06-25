@@ -1,0 +1,38 @@
+{
+  "resolution_start_inclusive": "2026-01-01",
+  "resolution_end_exclusive": "2026-04-01",
+  "candidate_entry_days": [
+    1,
+    2,
+    3,
+    5,
+    7,
+    10,
+    14,
+    21
+  ],
+  "fixed_dollars_per_trade": 200.0,
+  "candidate_observations": 302,
+  "skipped_candidate_observations": 2066,
+  "skipped_reasons": {
+    "no_prior_cmind_prediction": 1399,
+    "no_prior_polymarket_observation": 667
+  },
+  "strategies_tested_with_at_least_one_trade": 4190,
+  "main_leaderboard_min_trades": 20,
+  "best_min_trade_strategy": {
+    "strategy_name": "cmind_cutoff_always_trade:{\"cutoff\":0.4,\"entry_days\":10}",
+    "family": "cmind_cutoff_always_trade",
+    "params_json": "{\"cutoff\": 0.4, \"entry_days\": 10}",
+    "trades": 46,
+    "yes_trades": 44,
+    "no_trades": 2,
+    "wins": 43,
+    "win_rate": 93.47826086956522,
+    "total_cost": 9200.0,
+    "payout": 11637.120664755046,
+    "total_profit": 2437.1206647550457,
+    "portfolio_roi": 26.490442008207022,
+    "avg_profit_per_trade": 52.98088401641404
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "resolution_start_inclusive": "2026-04-01",
+  "resolution_end_exclusive": "2026-06-04",
+  "candidate_entry_days": [
+    1,
+    2,
+    3,
+    5,
+    7,
+    10,
+    14,
+    21
+  ],
+  "fixed_dollars_per_trade": 200.0,
+  "candidate_observations": 1442,
+  "skipped_candidate_observations": 814,
+  "skipped_reasons": {
+    "no_prior_cmind_prediction": 63,
+    "no_prior_polymarket_observation": 751
+  },
+  "strategies_tested_with_at_least_one_trade": 5031,
+  "main_leaderboard_min_trades": 20,
+  "best_min_trade_strategy": {
+    "strategy_name": "edge_asymmetric:{\"entry_days\":7,\"no_edge\":0.1,\"yes_edge\":0.02}",
+    "family": "edge_asymmetric",
+    "params_json": "{\"entry_days\": 7, \"no_edge\": 0.1, \"yes_edge\": 0.02}",
+    "trades": 194,
+    "yes_trades": 107,
+    "no_trades": 87,
+    "wins": 110,
+    "win_rate": 56.70103092783505,
+    "total_cost": 38800.0,
+    "payout": 56816.58622771878,
+    "total_profit": 18016.586227718777,
+    "portfolio_roi": 46.434500586904065,
+    "avg_profit_per_trade": 92.86900117380813
+  }
+}

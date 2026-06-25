@@ -1,162 +1,225 @@
-"""Merge Q1 2026 Polymarket midnight prices with daily Cmind predictions."""
+"""Merge Q1/Q2 2026 Polymarket midnight prices with daily Cmind predictions."""
 
 from __future__ import annotations
 
+import csv
 import re
+from collections import Counter
+from datetime import date, datetime, timezone
 from pathlib import Path
-
-import pandas as pd
+from typing import Any
 
 
 DATA_DIR = Path(__file__).resolve().parent / "Data"
-POLYMARKET_PATH = DATA_DIR / "earnings_histories_long.csv"
-GROUND_TRUTH_PATH = DATA_DIR / "earnings_ground_truth.csv"
-CMIND_DIR = DATA_DIR / "cmind_predictions"
-OUTPUT_PATH = DATA_DIR / "merged_cmind_polymarket_q1_2026_midnight.csv"
+POLYMARKET_PATHS = [DATA_DIR / "polymarket.csv", DATA_DIR / "archive" / "polymarket.csv"]
+CMIND_PATHS = [DATA_DIR / "cmind.csv", DATA_DIR / "archive" / "cmind.csv"]
+GROUND_TRUTH_PATH = DATA_DIR / "support" / "ground_truth.csv"
+OUTPUT_PATH = DATA_DIR / "merged.csv"
 
-RESOLUTION_START = pd.Timestamp("2026-01-01", tz="UTC")
-RESOLUTION_END_EXCLUSIVE = pd.Timestamp("2026-04-01", tz="UTC")
+RESOLUTION_START = datetime(2026, 1, 1, tzinfo=timezone.utc)
+RESOLUTION_END_EXCLUSIVE = datetime(2026, 7, 1, tzinfo=timezone.utc)
+
+OUTPUT_COLUMNS = [
+    "ticker",
+    "polymarket_ticker",
+    "question",
+    "event_slug",
+    "series",
+    "resolution_date",
+    "polymarket_closed",
+    "ground_truth_closed",
+    "beat",
+    "polymarket_datetime_utc",
+    "prediction_date",
+    "forecast_period_year",
+    "forecast_period",
+    "polymarket_yes_prob",
+    "polymarket_yes_pct",
+    "cmind_probability",
+    "edge",
+    "pnl_per_share",
+]
 
 
-def latest_cmind_path() -> Path:
-    candidates = sorted(
-        CMIND_DIR.glob("Cmind_all_tickers_forecast_*_eps_prediction_history*.csv"),
-        key=lambda path: path.stat().st_mtime,
-        reverse=True,
-    )
-    if not candidates:
-        raise FileNotFoundError(f"No all-ticker Cmind prediction file found in {CMIND_DIR}")
-    return candidates[0]
+def first_existing(paths: list[Path]) -> Path:
+    for path in paths:
+        if path.exists():
+            return path
+    raise FileNotFoundError(f"None of these files exist: {paths}")
 
 
-def normalized_ticker(row: pd.Series) -> str:
+def read_csv(path: Path) -> list[dict[str, str]]:
+    with path.open(newline="", encoding="utf-8-sig") as handle:
+        return list(csv.DictReader(handle))
+
+
+def parse_datetime(value: str) -> datetime | None:
+    if value is None or not str(value).strip():
+        return None
+    parsed = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def normalized_ticker(row: dict[str, Any]) -> str:
     match = re.search(r"\(([^)]+)\)", str(row.get("question", "")))
     ticker = match.group(1) if match else row.get("ticker", "")
     return str(ticker).upper().strip()
 
 
-def forecast_period_from_resolution(resolution_dt: pd.Series) -> pd.Series:
-    quarter = ((resolution_dt.dt.month - 1) // 3 + 1).astype("Int64")
-    return "Q" + quarter.astype(str)
+def forecast_period_from_resolution(resolution_dt: datetime) -> str:
+    quarter = (resolution_dt.month - 1) // 3 + 1
+    return f"Q{quarter}"
 
 
-def load_polymarket() -> pd.DataFrame:
-    polymarket = pd.read_csv(POLYMARKET_PATH)
-    polymarket = polymarket.rename(
-        columns={
-            "ticker": "polymarket_ticker",
-            "closed": "polymarket_closed",
-            "datetime_utc": "polymarket_datetime_utc",
-            "yes_prob": "polymarket_yes_prob",
-            "yes_pct": "polymarket_yes_pct",
+def load_ground_truth() -> dict[tuple[str, str, str], dict[str, Any]]:
+    ground_truth = {}
+    for row in read_csv(GROUND_TRUTH_PATH):
+        ticker = normalized_ticker(row)
+        key = (ticker, row["question"], row["resolution_date"])
+        ground_truth[key] = {
+            "ground_truth_closed": row.get("closed", ""),
+            "beat": row.get("beat", ""),
         }
-    )
-    polymarket["resolution_dt"] = pd.to_datetime(polymarket["resolution_date"], utc=True, errors="coerce")
-    polymarket["polymarket_datetime_utc"] = pd.to_datetime(
-        polymarket["polymarket_datetime_utc"], utc=True, errors="coerce"
-    )
-    polymarket["ticker"] = polymarket.apply(normalized_ticker, axis=1)
-
-    filtered = polymarket[
-        polymarket["resolution_dt"].ge(RESOLUTION_START)
-        & polymarket["resolution_dt"].lt(RESOLUTION_END_EXCLUSIVE)
-    ].copy()
-    midnight = filtered[
-        filtered["polymarket_datetime_utc"].dt.hour.eq(0)
-        & filtered["polymarket_datetime_utc"].dt.minute.eq(0)
-    ].copy()
-
-    midnight["prediction_date"] = midnight["polymarket_datetime_utc"].dt.strftime("%Y-%m-%d")
-    midnight["forecast_period_year"] = midnight["resolution_dt"].dt.year.astype("Int64")
-    midnight["forecast_period"] = forecast_period_from_resolution(midnight["resolution_dt"])
-    return midnight
+    return ground_truth
 
 
-def load_ground_truth() -> pd.DataFrame:
-    ground_truth = pd.read_csv(GROUND_TRUTH_PATH)
-    ground_truth = ground_truth.rename(columns={"closed": "ground_truth_closed"})
-    ground_truth["ticker"] = ground_truth.apply(normalized_ticker, axis=1)
-    return ground_truth[["ticker", "question", "resolution_date", "ground_truth_closed", "beat"]].drop_duplicates()
+def load_cmind(path: Path) -> dict[tuple[str, int, str, str], float]:
+    cmind = {}
+    for row in read_csv(path):
+        ticker = row["Ticker"].upper().strip()
+        forecast_year = int(float(row["Forecast Period_Year"]))
+        forecast_period = row["Forecast Period"].upper().strip()
+        prediction_date = row["Prediction Date"]
+        probability = row.get("Prediction Probability", "")
+        if not ticker or not prediction_date or probability == "":
+            continue
+        key = (ticker, forecast_year, forecast_period, prediction_date)
+        cmind[key] = float(probability)
+    return cmind
 
 
-def load_cmind(cmind_path: Path) -> pd.DataFrame:
-    cmind = pd.read_csv(cmind_path)
-    cmind = cmind.rename(
-        columns={
-            "Ticker": "ticker",
-            "Forecast Period_Year": "forecast_period_year",
-            "Forecast Period": "forecast_period",
-            "Prediction Date": "prediction_date",
-            "Prediction Probability": "cmind_probability",
+def load_midnight_polymarket(path: Path) -> tuple[list[dict[str, Any]], Counter[str]]:
+    midnight_rows = []
+    event_slugs = set()
+    row_counts_by_quarter: Counter[str] = Counter()
+
+    for row in read_csv(path):
+        resolution_dt = parse_datetime(row["resolution_date"])
+        polymarket_dt = parse_datetime(row["datetime_utc"])
+        if resolution_dt is None or polymarket_dt is None:
+            continue
+        if not (RESOLUTION_START <= resolution_dt < RESOLUTION_END_EXCLUSIVE):
+            continue
+        if polymarket_dt.hour != 0 or polymarket_dt.minute != 0:
+            continue
+
+        ticker = normalized_ticker(row)
+        forecast_period_year = resolution_dt.year
+        forecast_period = forecast_period_from_resolution(resolution_dt)
+        prediction_date = polymarket_dt.date().isoformat()
+        yes_prob = float(row["yes_prob"]) if row.get("yes_prob", "") != "" else None
+        yes_pct = float(row["yes_pct"]) if row.get("yes_pct", "") != "" else None
+        if yes_prob is None:
+            continue
+
+        quarter_key = f"{forecast_period_year}{forecast_period}"
+        row_counts_by_quarter[quarter_key] += 1
+        event_slugs.add(row["event_slug"])
+        midnight_rows.append(
+            {
+                "ticker": ticker,
+                "polymarket_ticker": row["ticker"],
+                "question": row["question"],
+                "event_slug": row["event_slug"],
+                "series": row.get("series", ""),
+                "resolution_date": row["resolution_date"],
+                "polymarket_closed": row.get("closed", ""),
+                "polymarket_datetime_utc": polymarket_dt.isoformat().replace("+00:00", "+00:00"),
+                "prediction_date": prediction_date,
+                "forecast_period_year": forecast_period_year,
+                "forecast_period": forecast_period,
+                "polymarket_yes_prob": yes_prob,
+                "polymarket_yes_pct": yes_pct,
+            }
+        )
+
+    return midnight_rows, row_counts_by_quarter
+
+
+def merge_rows(
+    polymarket_rows: list[dict[str, Any]],
+    ground_truth: dict[tuple[str, str, str], dict[str, Any]],
+    cmind: dict[tuple[str, int, str, str], float],
+) -> tuple[list[dict[str, Any]], int]:
+    merged = []
+    missing_cmind = 0
+
+    for row in polymarket_rows:
+        truth = ground_truth.get((row["ticker"], row["question"], row["resolution_date"]), {})
+        cmind_key = (
+            row["ticker"],
+            row["forecast_period_year"],
+            row["forecast_period"],
+            row["prediction_date"],
+        )
+        cmind_probability = cmind.get(cmind_key)
+        if cmind_probability is None:
+            missing_cmind += 1
+
+        beat = truth.get("beat", "")
+        pnl_per_share = ""
+        if beat != "":
+            pnl_per_share = float(beat) - row["polymarket_yes_prob"]
+
+        edge = ""
+        if cmind_probability is not None:
+            edge = cmind_probability - row["polymarket_yes_prob"]
+
+        output = {
+            **row,
+            "ground_truth_closed": truth.get("ground_truth_closed", ""),
+            "beat": beat,
+            "cmind_probability": "" if cmind_probability is None else cmind_probability,
+            "edge": edge,
+            "pnl_per_share": pnl_per_share,
         }
-    )
-    cmind["ticker"] = cmind["ticker"].astype(str).str.upper().str.strip()
-    cmind["forecast_period"] = cmind["forecast_period"].astype(str).str.upper().str.strip()
-    cmind["forecast_period_year"] = pd.to_numeric(cmind["forecast_period_year"], errors="coerce").astype("Int64")
-    cmind["prediction_date"] = pd.to_datetime(cmind["prediction_date"], errors="coerce").dt.strftime("%Y-%m-%d")
-    cmind["cmind_probability"] = pd.to_numeric(cmind["cmind_probability"], errors="coerce")
-    cmind = cmind.dropna(subset=["ticker", "forecast_period_year", "forecast_period", "prediction_date", "cmind_probability"])
-    return cmind[
-        ["ticker", "forecast_period_year", "forecast_period", "prediction_date", "cmind_probability"]
-    ].drop_duplicates()
+        merged.append(output)
+
+    merged.sort(key=lambda item: (item["resolution_date"], item["ticker"], item["polymarket_datetime_utc"]))
+    return merged, missing_cmind
+
+
+def write_merged(rows: list[dict[str, Any]]) -> None:
+    with OUTPUT_PATH.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=OUTPUT_COLUMNS, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
 
 
 def main() -> None:
-    cmind_path = latest_cmind_path()
+    polymarket_path = first_existing(POLYMARKET_PATHS)
+    cmind_path = first_existing(CMIND_PATHS)
 
-    polymarket = load_polymarket()
+    polymarket_rows, midnight_counts_by_quarter = load_midnight_polymarket(polymarket_path)
     ground_truth = load_ground_truth()
     cmind = load_cmind(cmind_path)
+    merged, missing_cmind = merge_rows(polymarket_rows, ground_truth, cmind)
+    write_merged(merged)
 
-    polymarket_with_truth = polymarket.merge(
-        ground_truth,
-        on=["ticker", "question", "resolution_date"],
-        how="left",
-        validate="many_to_one",
-    )
-
-    merged = polymarket_with_truth.merge(
-        cmind,
-        on=["ticker", "forecast_period_year", "forecast_period", "prediction_date"],
-        how="left",
-        validate="many_to_one",
-    )
-
-    rows_before_cmind_filter = len(merged)
-    merged = merged.dropna(subset=["cmind_probability"]).copy()
-    merged["edge"] = merged["cmind_probability"] - merged["polymarket_yes_prob"]
-    merged["pnl_per_share"] = merged["beat"] - merged["polymarket_yes_prob"]
-
-    output_columns = [
-        "ticker",
-        "polymarket_ticker",
-        "question",
-        "event_slug",
-        "series",
-        "resolution_date",
-        "polymarket_closed",
-        "ground_truth_closed",
-        "beat",
-        "polymarket_datetime_utc",
-        "prediction_date",
-        "forecast_period_year",
-        "forecast_period",
-        "polymarket_yes_prob",
-        "polymarket_yes_pct",
-        "cmind_probability",
-        "edge",
-        "pnl_per_share",
-    ]
-    merged = merged[[column for column in output_columns if column in merged.columns]]
-    merged = merged.sort_values(["ticker", "resolution_date", "polymarket_datetime_utc"]).reset_index(drop=True)
-    merged.to_csv(OUTPUT_PATH, index=False)
-
+    merged_quarters = Counter(f"{row['forecast_period_year']}{row['forecast_period']}" for row in merged)
+    rows_with_cmind = sum(1 for row in merged if row["cmind_probability"] != "")
+    print(f"Polymarket source: {polymarket_path}")
     print(f"Cmind source: {cmind_path}")
-    print(f"Polymarket Q1-resolution midnight rows: {len(polymarket):,}")
-    print(f"Rows after Cmind-available filter: {len(merged):,}")
-    print(f"Dropped for missing Cmind prediction: {rows_before_cmind_filter - len(merged):,}")
-    print(f"Events retained: {merged['event_slug'].nunique():,}")
-    print(f"Tickers retained: {merged['ticker'].nunique():,}")
+    print(f"Polymarket Q1/Q2 midnight rows: {len(polymarket_rows):,}")
+    print(f"Polymarket midnight rows by quarter: {dict(sorted(midnight_counts_by_quarter.items()))}")
+    print(f"Rows written: {len(merged):,}")
+    print(f"Merged rows by quarter: {dict(sorted(merged_quarters.items()))}")
+    print(f"Rows with Cmind prediction: {rows_with_cmind:,}")
+    print(f"Rows missing Cmind prediction: {missing_cmind:,}")
+    print(f"Events retained: {len({row['event_slug'] for row in merged}):,}")
+    print(f"Tickers retained: {len({row['ticker'] for row in merged}):,}")
     print(f"Wrote: {OUTPUT_PATH}")
 
 
